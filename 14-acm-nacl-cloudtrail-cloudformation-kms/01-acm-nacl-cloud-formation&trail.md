@@ -1,0 +1,1526 @@
+# AWS Security, Governance, Networking & Infrastructure Automation
+
+**Learning Path:** Junior Cloud & DevOps Engineer  
+**Cloud Provider:** Amazon Web Services (AWS)  
+**Topics:** ACM, SSL/TLS, Venafi, NACL, CloudFormation, CloudTrail, Trusted Advisor, KMS
+
+---
+
+# 1. AWS Certificate Manager (ACM)
+
+## 1.1 What is AWS Certificate Manager?
+
+AWS Certificate Manager (ACM) is an AWS service used to provision, manage, and deploy SSL/TLS certificates.
+
+It helps secure communication between clients and applications using HTTPS.
+
+### Why do we need SSL/TLS certificates?
+
+Consider a website:
+
+`http://example.com`
+
+When users access an HTTP website, the communication is not encrypted.
+
+An attacker monitoring network traffic may be able to read sensitive information.
+
+With HTTPS:
+
+`https://example.com`
+
+TLS encrypts communication between the client and server.
+
+### Without SSL/TLS
+
+```text
+Browser
+   |
+   | HTTP (Port 80)
+   | Unencrypted communication
+   |
+Web Server
+```
+
+### With SSL/TLS
+
+```text
+Browser
+   |
+   | HTTPS (Port 443)
+   | Encrypted communication
+   |
+   | TLS Certificate Verification
+   |
+Web Server
+```
+
+## 1.2 What is a TLS/SSL certificate?
+
+A digital certificate establishes the identity of a website or service and provides the public key used in TLS authentication and encryption.
+
+A certificate generally contains:
+
+- Domain name.
+- Certificate owner information.
+- Public key.
+- Issuer / Certificate Authority.
+- Validity period.
+- Digital signature.
+- Subject Alternative Names (SANs).
+
+**Important:** TLS uses asymmetric cryptography during the handshake to establish secure session keys. Actual application data is generally encrypted using symmetric encryption.
+
+## 1.3 What is a Certificate Authority (CA)?
+
+A Certificate Authority is a trusted organization that issues digital certificates.
+
+Examples:
+
+- Amazon Trust Services.
+- DigiCert.
+- Let's Encrypt.
+- GlobalSign.
+- Sectigo.
+
+ACM public certificates are issued through Amazon Trust Services.
+
+## 1.4 Types of ACM certificates
+
+### Public certificates
+
+Used to secure publicly accessible websites and applications.
+
+Examples:
+
+- `example.com`
+- `www.example.com`
+- `api.example.com`
+
+### Private certificates
+
+Used to secure internal applications and services.
+
+Example:
+
+- `internal.company.local`
+- `service.internal.company.com`
+
+Private certificates are useful for internal communication, microservices and enterprise environments.
+
+AWS Private CA can issue and manage private certificates.
+
+---
+
+# 2. ACM Certificate Types: Single Domain, Wildcard and SAN
+
+## 2.1 Single-domain certificate
+
+A single-domain certificate protects one specific domain name.
+
+Example:
+
+```text
+example.com
+```
+
+It does not automatically cover:
+
+```text
+www.example.com
+api.example.com
+dev.example.com
+```
+
+Each additional hostname must be included in the certificate.
+
+## 2.2 Wildcard certificate
+
+A wildcard certificate protects multiple subdomains at the same domain level.
+
+Example:
+
+```text
+*.example.com
+```
+
+It covers:
+
+```text
+www.example.com
+api.example.com
+dev.example.com
+test.example.com
+```
+
+### Important wildcard limitation
+
+A wildcard certificate protects only one subdomain level.
+
+| Domain | Covered by `*.example.com`? |
+|---|---|
+| example.com | No |
+| www.example.com | Yes |
+| api.example.com | Yes |
+| dev.example.com | Yes |
+| test.api.example.com | No |
+
+### How to protect both root and subdomains?
+
+Request a certificate containing two domain names:
+
+```text
+example.com
+*.example.com
+```
+
+This covers the root domain and its first-level subdomains.
+
+## 2.3 SAN certificate (Subject Alternative Name)
+
+A SAN certificate allows multiple specific domain names to be included in a single certificate.
+
+Example:
+
+```text
+example.com
+www.example.com
+api.example.com
+payments.example.net
+```
+
+One certificate can protect multiple hostnames, including domains from different DNS zones.
+
+## 2.4 Difference between certificate types
+
+| Type | Example | Coverage |
+|---|---|---|
+| Single domain | example.com | One hostname |
+| Wildcard | *.example.com | First-level subdomains |
+| SAN | Multiple domain names | Explicitly listed hostnames |
+
+**Production recommendation:**
+
+Use wildcard certificates when multiple subdomains need protection and the security model permits shared certificate scope.
+
+Use separate certificates when services need independent certificate ownership, isolation or rotation.
+
+---
+
+# 3. ACM Domain Validation
+
+Before ACM issues a public certificate, you must prove that you control the requested domain.
+
+Two commonly encountered validation methods:
+
+## 3.1 DNS validation
+
+ACM generates a CNAME record.
+
+You add that record to your DNS provider.
+
+Example:
+
+```text
+Domain:
+example.com
+
+Record Type:
+CNAME
+
+Record Name:
+_token.example.com
+
+Record Value:
+_validation.acm-validations.aws
+```
+
+The above values are illustrative. Use the exact CNAME values generated by ACM.
+
+### DNS validation workflow
+
+```text
+Request Certificate
+        |
+        v
+AWS ACM generates CNAME
+        |
+        v
+Add CNAME to DNS Provider
+(Route 53 / GoDaddy / Other)
+        |
+        v
+ACM verifies DNS ownership
+        |
+        v
+Certificate Issued
+        |
+        v
+Attach to AWS Service
+(ALB / CloudFront / API Gateway)
+```
+
+Advantages:
+
+- No email approval required.
+- Supports automatic renewal.
+- DNS validation record can be reused for subsequent certificate requests.
+- Recommended for most ACM public certificates.
+
+## 3.2 Email validation
+
+ACM sends validation emails to approved domain-related addresses.
+
+The domain owner must approve the certificate request.
+
+Disadvantages:
+
+- Requires manual approval.
+- Email delivery problems can delay issuance.
+- Less suitable for automated environments.
+
+**Production recommendation:** Prefer DNS validation.
+
+---
+
+# 4. ACM Practical: Create and Deploy a Wildcard Certificate
+
+## Objective
+
+Create a wildcard certificate for:
+
+```text
+example.com
+*.example.com
+```
+
+Deploy the certificate to an Application Load Balancer.
+
+## Step 1: Open ACM
+
+1. Login to AWS Management Console.
+2. Search for Certificate Manager.
+3. Open AWS Certificate Manager.
+4. Select the required AWS Region.
+
+**Important:** For an Application Load Balancer, the certificate must be in the same Region as the load balancer.
+
+For CloudFront, ACM certificates must be requested in `us-east-1`.
+
+## Step 2: Request certificate
+
+1. Select Request a certificate.
+2. Select Request a public certificate.
+3. Enter:
+
+```text
+example.com
+*.example.com
+```
+
+4. Select DNS validation.
+5. Select RSA 2048 or an algorithm supported by your target service.
+6. Submit the request.
+
+## Step 3: Add DNS records
+
+If using Route 53:
+
+1. Open the certificate details.
+2. Select Create records in Route 53.
+3. Confirm record creation.
+
+If using GoDaddy or another DNS provider:
+
+1. Copy the CNAME name.
+2. Copy the CNAME value.
+3. Create the CNAME record in the external DNS provider.
+4. Wait for DNS propagation and ACM validation.
+
+## Step 4: Verify certificate
+
+The certificate status should change:
+
+```text
+Pending validation
+       |
+       v
+Issued
+```
+
+## Step 5: Attach certificate to ALB
+
+1. Open EC2.
+2. Select Load Balancers.
+3. Select your Application Load Balancer.
+4. Open Listeners and rules.
+5. Select HTTPS : 443.
+6. Select Add certificate.
+7. Choose the ACM certificate.
+8. Save changes.
+
+## Step 6: Verify HTTPS
+
+Open:
+
+```text
+https://example.com
+https://www.example.com
+https://api.example.com
+```
+
+Verify the certificate details in the browser.
+
+**Note:** DNS records for these hostnames must also point to the correct application endpoint.
+
+---
+
+# 5. ACM Automatic Certificate Renewal
+
+One of the major benefits of ACM is managed certificate renewal.
+
+ACM automatically renews eligible Amazon-issued certificates when the required conditions are met.
+
+### How automatic renewal works
+
+```text
+Certificate Issued
+       |
+       v
+Certificate Attached to AWS Service
+       |
+       v
+ACM Monitors Certificate
+       |
+       v
+Renewal Eligibility Check
+       |
+       v
+DNS Validation CNAME Verified
+       |
+       v
+ACM Renews Certificate
+       |
+       v
+Integrated AWS Service Uses Renewed Certificate
+```
+
+For public certificates with DNS validation, ACM starts checking renewal eligibility approximately 45 days before expiration for current 198-day certificates.
+
+### Requirements for automatic renewal
+
+- Certificate must be eligible for managed renewal.
+- Certificate must be associated with an integrated AWS service or otherwise meet ACM renewal eligibility requirements.
+- Required DNS validation CNAME records must remain present and publicly resolvable.
+- Domain validation must succeed.
+
+### Important distinction
+
+ACM-managed certificates and manually imported certificates are different.
+
+ACM does not automatically renew an imported third-party certificate.
+
+Imported certificates require an external renewal process and re-import or deployment workflow.
+
+### Renewal monitoring
+
+Use:
+
+- ACM certificate status.
+- AWS Health events.
+- Amazon EventBridge.
+- CloudWatch monitoring and notifications where configured.
+
+---
+
+# 6. Certificate Lifecycle Automation Using Venafi
+
+## 6.1 What is Venafi?
+
+Venafi is an enterprise certificate lifecycle management and machine identity management platform.
+
+It helps organizations discover, issue, renew, deploy and monitor digital certificates across enterprise infrastructure.
+
+In large organizations, hundreds or thousands of certificates may exist across:
+
+- Load balancers.
+- Kubernetes clusters.
+- Web servers.
+- API gateways.
+- Windows and Linux servers.
+- Cloud environments.
+- Internal applications.
+
+Manually tracking all certificates is difficult.
+
+Venafi helps automate certificate lifecycle operations.
+
+## 6.2 Why do we need Venafi when ACM already exists?
+
+ACM is excellent for managing certificates integrated with supported AWS services.
+
+However, enterprises may have certificates across multiple cloud providers, on-premises infrastructure, Kubernetes clusters and different certificate authorities.
+
+Venafi provides centralized certificate lifecycle governance across these environments.
+
+### ACM vs Venafi
+
+| Feature | AWS ACM | Venafi |
+|---|---|---|
+| Certificate management | AWS-focused | Enterprise-wide |
+| Certificate discovery | AWS certificate inventory | Broad infrastructure discovery |
+| Renewal | Managed renewal for eligible certificates | Lifecycle automation through integrations |
+| Multi-cloud | AWS-focused | Multi-environment |
+| Policy governance | AWS IAM and service controls | Enterprise certificate policies |
+| Third-party CA integration | Limited to supported workflows | Supports CA integrations |
+
+## 6.3 Certificate lifecycle using Venafi
+
+```text
+       Application / Server
+                |
+                v
+       Certificate Discovery
+                |
+                v
+        Venafi Platform
+                |
+                v
+       Certificate Policy
+                |
+                v
+        Certificate Request
+                |
+                v
+       Certificate Authority
+                |
+                v
+       Certificate Issuance
+                |
+                v
+       Deployment Automation
+                |
+                v
+       Application / Server
+                |
+                v
+       Expiry Monitoring
+                |
+                v
+       Automated Renewal
+```
+
+## 6.4 Example: Enterprise certificate renewal
+
+Imagine an organization operates:
+
+- 20 EC2 instances.
+- 5 Application Load Balancers.
+- 3 Kubernetes clusters.
+- 50 internal application endpoints.
+
+Each endpoint may require a TLS certificate.
+
+Without automation:
+
+1. Engineer manually tracks expiry.
+2. Engineer requests replacement certificate.
+3. Engineer downloads the certificate.
+4. Engineer installs it.
+5. Engineer restarts or reloads the service.
+6. Engineer verifies HTTPS.
+
+With certificate lifecycle automation:
+
+1. Venafi discovers certificates.
+2. Renewal policies identify certificates approaching expiry.
+3. The platform coordinates certificate issuance through an integrated CA.
+4. An automation workflow deploys the renewed certificate.
+5. The service is reloaded or updated as required.
+6. Monitoring verifies the new certificate.
+
+### Important AWS integration distinction
+
+Venafi does not simply take over ACM's native renewal mechanism.
+
+The exact integration depends on the Venafi product, AWS service, certificate type and deployment architecture.
+
+For example:
+
+- ACM-managed certificates can continue to renew through ACM.
+- Third-party certificates may be managed through Venafi-integrated CA and deployment workflows.
+- Certificates installed directly on EC2 or other servers need an appropriate deployment mechanism.
+- Some AWS integrations may use APIs, connectors, agents or automation pipelines.
+
+**Production lesson:** Certificate issuance, renewal and deployment are three separate lifecycle operations. Automating renewal alone does not guarantee that the application is using the renewed certificate.
+
+---
+
+# 7. Network Access Control List (NACL)
+
+## 7.1 What is NACL?
+
+A Network Access Control List (NACL) is a network-level security control associated with an AWS VPC subnet.
+
+It controls inbound and outbound traffic entering or leaving a subnet.
+
+It supports both:
+
+- ALLOW rules.
+- DENY rules.
+
+NACL works at the subnet boundary.
+
+## 7.2 NACL architecture
+
+```text
+                Internet
+                   |
+                   v
+             Internet Gateway
+                   |
+                   v
+             Public Subnet
+                   |
+                   v
+             Network ACL
+                   |
+                   v
+              EC2 Instance
+                   |
+                   v
+             Security Group
+                   |
+                   v
+               Application
+```
+
+NACL rules are evaluated when traffic enters or leaves the subnet.
+
+## 7.3 NACL characteristics
+
+- Operates at subnet level.
+- Stateless firewall.
+- Supports ALLOW and DENY rules.
+- Has inbound and outbound rules.
+- Rules are evaluated in ascending rule-number order.
+- First matching rule determines the action.
+- Every custom NACL has an implicit deny when no rule matches.
+- One NACL can be associated with multiple subnets, but each subnet has only one associated NACL at a time.
+
+## 7.4 NACL vs Security Group
+
+| Feature | NACL | Security Group |
+|---|---|---|
+| Level | Subnet | Network interface / resource |
+| Type | Stateless | Stateful |
+| ALLOW rules | Yes | Yes |
+| DENY rules | Yes | No |
+| Inbound rules | Yes | Yes |
+| Outbound rules | Yes | Yes |
+| Rule evaluation | Number order | All applicable rules |
+| Default NACL | Allows all traffic by default | Allows outbound; no inbound rules by default |
+| Custom NACL | Denies traffic unless allowed | Denies traffic unless allowed |
+
+## 7.5 Major real-world use cases of NACL
+
+### Use case 1: Block malicious IP addresses
+
+Suppose a suspicious external IP address repeatedly attempts to access your application.
+
+Example:
+
+```text
+Malicious IP: 203.0.113.50
+```
+
+You can add a DENY rule to the subnet's NACL.
+
+```text
+Rule Number: 50
+Type: All Traffic
+Source: 203.0.113.50/32
+Action: DENY
+```
+
+The rule must be placed before broader ALLOW rules.
+
+### Use case 2: Restrict access to application subnets
+
+Suppose you have:
+
+```text
+Public Subnet
+    |
+    v
+Web Application Subnet
+    |
+    v
+Private Database Subnet
+```
+
+You can use NACL rules to restrict network traffic between subnet boundaries.
+
+### Use case 3: Compliance and network segmentation
+
+Organizations may need to enforce network-level restrictions.
+
+Examples:
+
+- Restrict access from untrusted CIDR ranges.
+- Deny traffic from specific external networks.
+- Enforce approved inbound port ranges.
+- Separate network traffic between application tiers.
+
+### Use case 4: Emergency network-level blocking
+
+If an IP address is identified as malicious, a NACL DENY rule can provide a subnet-wide blocking control.
+
+For complex threat protection, AWS Network Firewall, AWS WAF and other security tools may be more appropriate.
+
+## 7.6 NACL practical: Block an IP address
+
+1. Open VPC Console.
+2. Select Network ACLs.
+3. Select the NACL associated with your subnet.
+4. Open Inbound rules.
+5. Edit inbound rules.
+6. Add:
+
+```text
+Rule Number: 50
+Type: All Traffic
+Protocol: All
+Source: 203.0.113.50/32
+Allow/Deny: DENY
+```
+
+7. Save changes.
+8. Verify traffic from the specified IP is blocked.
+
+Use an address you control in a test environment rather than blocking an unknown production address.
+
+## 7.7 Important: NACL is stateless
+
+Suppose a client connects to an EC2 application over HTTPS.
+
+Client source port: 50000  
+Application destination port: 443
+
+Inbound rule:
+
+```text
+TCP 443 ALLOW
+```
+
+The server's response travels back to the client using destination port 50000.
+
+You must configure the corresponding outbound NACL rule to allow the response traffic.
+
+Example:
+
+```text
+Outbound:
+TCP 1024-65535
+Destination: Client CIDR
+Action: ALLOW
+```
+
+The exact ephemeral port range depends on the operating system and client configuration.
+
+**Interview question:** Why does a NACL require inbound and outbound rules for return traffic?
+
+**Answer:** Because NACL is stateless. It does not track established connections. Therefore, return traffic must independently match an allowed rule.
+
+---
+
+# 8. AWS CloudFormation
+
+## 8.1 What is CloudFormation?
+
+AWS CloudFormation is an Infrastructure as Code (IaC) service used to create, manage and update AWS resources using templates.
+
+Instead of manually creating resources through the console, engineers define infrastructure using YAML or JSON templates.
+
+## 8.2 Why do we need CloudFormation?
+
+Imagine manually creating:
+
+- VPC.
+- Subnets.
+- Internet Gateway.
+- Route Tables.
+- Security Groups.
+- EC2 instances.
+- Load Balancers.
+
+This takes time and introduces configuration mistakes.
+
+CloudFormation automates the infrastructure deployment process.
+
+## 8.3 CloudFormation architecture
+
+```text
+Engineer
+   |
+   v
+CloudFormation Template
+   |
+   v
+YAML / JSON
+   |
+   v
+CloudFormation Service
+   |
+   v
+CloudFormation Stack
+   |
+   v
+AWS Resources
+   |
+   +---- VPC
+   +---- Subnets
+   +---- EC2
+   +---- Security Groups
+   +---- Load Balancer
+```
+
+## 8.4 Important CloudFormation terminology
+
+**Template:** YAML or JSON file describing infrastructure.
+
+**Stack:** A collection of AWS resources managed together by CloudFormation.
+
+**Resources:** Actual AWS infrastructure components.
+
+**Parameters:** Input values supplied during deployment.
+
+**Outputs:** Values returned after successful deployment.
+
+**Mappings:** Static lookup tables.
+
+**Conditions:** Logic to control whether resources are created.
+
+**Change Sets:** Preview proposed stack changes before execution.
+
+## 8.5 Basic CloudFormation template
+
+Create a file named:
+
+`ec2-instance.yaml`
+
+```yaml
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: Create a basic EC2 instance
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t3.micro
+
+Resources:
+  MyEC2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: ami-xxxxxxxxxxxxxxxxx
+      InstanceType: !Ref InstanceType
+
+Outputs:
+  InstanceId:
+    Description: EC2 Instance ID
+    Value: !Ref MyEC2Instance
+```
+
+Replace the AMI ID with a valid AMI for your selected Region.
+
+## 8.6 CloudFormation practical using AWS CLI
+
+Validate template:
+
+```bash
+aws cloudformation validate-template \
+  --template-body file://ec2-instance.yaml
+```
+
+Create stack:
+
+```bash
+aws cloudformation create-stack \
+  --stack-name devops-ec2-stack \
+  --template-body file://ec2-instance.yaml
+```
+
+Check stack:
+
+```bash
+aws cloudformation describe-stacks \
+  --stack-name devops-ec2-stack
+```
+
+Check stack resources:
+
+```bash
+aws cloudformation describe-stack-resources \
+  --stack-name devops-ec2-stack
+```
+
+Delete stack:
+
+```bash
+aws cloudformation delete-stack \
+  --stack-name devops-ec2-stack
+```
+
+**Note:** The deployment identity needs the required IAM permissions and the AMI must be valid for the Region.
+
+## 8.7 Real-world use cases
+
+- Deploy repeatable infrastructure.
+- Create complete VPC architectures.
+- Deploy application environments.
+- Maintain consistent Dev, QA and Production environments.
+- Automate infrastructure provisioning.
+- Manage infrastructure changes through version control.
+- Integrate infrastructure deployment into CI/CD pipelines.
+
+## 8.8 CloudFormation vs Terraform
+
+| Feature | CloudFormation | Terraform |
+|---|---|---|
+| Provider | AWS | Multi-cloud |
+| Language | YAML / JSON | HCL |
+| State management | AWS-managed stack state | Terraform state |
+| AWS integration | Native | Provider-based |
+| Infrastructure management | Stacks | Configuration and state |
+| Main purpose | AWS infrastructure automation | Multi-provider IaC |
+
+---
+
+# 9. AWS CloudTrail
+
+## 9.1 What is CloudTrail?
+
+AWS CloudTrail is a governance, compliance and auditing service that records AWS account activity.
+
+It helps identify:
+
+- Who performed an action?
+- What action was performed?
+- When did the action happen?
+- From where was the request made?
+- Which AWS resource was affected?
+
+## 9.2 Why do we need CloudTrail?
+
+Imagine someone terminates an EC2 instance in your production account.
+
+You want to know:
+
+- Who terminated the instance?
+- At what time?
+- Which IAM identity was used?
+- What API action was executed?
+
+CloudTrail helps investigate these activities.
+
+## 9.3 CloudTrail architecture
+
+```text
+IAM User / Role / AWS Service
+              |
+              v
+          AWS API Call
+              |
+              v
+          CloudTrail
+              |
+              v
+       Event Recording
+              |
+              v
+       S3 / Event History
+              |
+              v
+      Security Investigation
+```
+
+## 9.4 Types of CloudTrail events
+
+### Management events
+
+Record management operations on AWS resources.
+
+Examples:
+
+```text
+RunInstances
+TerminateInstances
+CreateBucket
+DeleteBucket
+CreateSecurityGroup
+AuthorizeSecurityGroupIngress
+```
+
+### Data events
+
+Record data-plane operations on supported resources.
+
+Examples:
+
+- S3 object access.
+- Lambda function invocation.
+- Other supported resource-level operations.
+
+Data events can incur additional charges and may need to be explicitly enabled.
+
+### Network activity events
+
+Record selected network-related API activity for supported services and resource types.
+
+## 9.5 CloudTrail practical
+
+1. Open AWS Console.
+2. Search CloudTrail.
+3. Open Event history.
+4. Select a time range.
+5. Search for:
+
+```text
+Event name: RunInstances
+```
+
+6. Open an event.
+7. Review:
+
+```text
+Event time
+Username / Identity
+Event source
+Event name
+AWS Region
+Source IP address
+Resources
+```
+
+## 9.6 CloudTrail integration with CloudWatch
+
+CloudTrail can send selected events to CloudWatch Logs through a configured trail.
+
+Example:
+
+```text
+EC2 Termination API
+       |
+       v
+CloudTrail
+       |
+       v
+CloudWatch Logs
+       |
+       v
+Metric Filter / Alarm
+       |
+       v
+SNS Notification
+       |
+       v
+Security Team
+```
+
+## 9.7 Real-world use cases
+
+- Security auditing.
+- Tracking unauthorized activity.
+- Compliance investigations.
+- IAM activity monitoring.
+- Incident response.
+- Identifying changes to production infrastructure.
+
+**Important distinction:**
+
+CloudTrail records API activity. CloudWatch monitors metrics, logs and operational health. They complement each other.
+
+---
+
+# 10. AWS Trusted Advisor
+
+## 10.1 What is Trusted Advisor?
+
+AWS Trusted Advisor is an AWS service that provides recommendations to help improve your AWS environment.
+
+It evaluates your environment against AWS best practices.
+
+It helps identify opportunities to improve:
+
+- Cost optimization.
+- Security.
+- Fault tolerance.
+- Performance.
+- Service limits.
+- Operational excellence.
+
+## 10.2 Why do we need Trusted Advisor?
+
+Imagine an organization has 100 EC2 instances.
+
+Some instances may be:
+
+- Underutilized.
+- Over-provisioned.
+- Missing security best practices.
+- Running with unnecessary costs.
+- Approaching service quotas.
+
+Trusted Advisor provides recommendations to help identify these issues.
+
+## 10.3 Trusted Advisor checks
+
+| Category | Purpose | Example |
+|---|---|---|
+| Cost Optimization | Reduce unnecessary expenses | Idle resources |
+| Security | Improve security posture | Publicly accessible resources |
+| Fault Tolerance | Improve availability | Resilience recommendations |
+| Performance | Improve efficiency | Performance recommendations |
+| Service Limits | Monitor quotas | Resource usage approaching quotas |
+| Operational Excellence | Improve operations | Best-practice recommendations |
+
+The available checks and features depend on your AWS Support plan and service entitlements.
+
+## 10.4 Trusted Advisor practical
+
+1. Open AWS Console.
+2. Search Trusted Advisor.
+3. Open Recommendations.
+4. Review the available categories.
+5. Check security recommendations.
+6. Review cost optimization opportunities.
+7. Investigate any warnings.
+8. Implement suitable recommendations.
+
+## 10.5 Real-world use cases
+
+- Find idle EC2 instances.
+- Identify cost optimization opportunities.
+- Improve security posture.
+- Review service quotas.
+- Improve fault tolerance.
+- Prepare for infrastructure audits.
+
+**Interview question:** Is Trusted Advisor a monitoring service?
+
+**Answer:** No. It is primarily a recommendation and best-practice evaluation service. CloudWatch is used for monitoring operational metrics, logs and alarms.
+
+---
+
+# 11. AWS Key Management Service (KMS)
+
+## 11.1 What is AWS KMS?
+
+AWS Key Management Service (KMS) is a managed service used to create and manage cryptographic keys.
+
+It helps protect sensitive data through encryption and decryption.
+
+Examples:
+
+- Encrypting EBS volumes.
+- Encrypting S3 objects.
+- Encrypting RDS databases.
+- Encrypting application secrets.
+- Encrypting data stored in other integrated AWS services.
+
+## 11.2 Why do we need KMS?
+
+Consider an organization storing customer information in an S3 bucket.
+
+If the stored data is not encrypted, unauthorized access to the underlying data could expose sensitive information.
+
+Encryption helps protect data confidentiality.
+
+KMS provides centralized key management and integrates with multiple AWS services.
+
+## 11.3 What is a cryptographic key?
+
+A cryptographic key is a value used by an encryption algorithm to encrypt or decrypt data.
+
+Two common cryptographic approaches:
+
+**Symmetric encryption**
+
+The same secret key is used for encryption and decryption.
+
+**Asymmetric encryption**
+
+Uses a public/private key pair.
+
+AWS KMS supports symmetric and asymmetric KMS keys.
+
+## 11.4 Important KMS terminology
+
+**KMS Key:** A logical cryptographic key managed by AWS KMS.
+
+**Key ID:** Identifier of a KMS key.
+
+**Key ARN:** Full Amazon Resource Name of the key.
+
+**Key Policy:** Resource-based policy controlling key access.
+
+**Grants:** Mechanism for delegating access to a KMS key.
+
+**Envelope Encryption:** A method where data is encrypted using a data key, and the data key itself is protected using a KMS key.
+
+## 11.5 How envelope encryption works
+
+```text
+           Application
+                |
+                v
+          AWS KMS Request
+                |
+                v
+       Generate Data Key
+                |
+          +-----+------+
+          |            |
+          v            v
+     Plaintext     Encrypted
+     Data Key      Data Key
+          |
+          v
+    Encrypt Application Data
+          |
+          v
+    Encrypted Application Data
+          |
+          v
+    Store Encrypted Data
+    + Encrypted Data Key
+```
+
+The plaintext data key is used for encryption and should be removed from memory when no longer needed.
+
+When decrypting, the application asks KMS to decrypt the encrypted data key, subject to permissions.
+
+## 11.6 Types of KMS keys
+
+### AWS-owned keys
+
+- Owned and managed by AWS.
+- Used by AWS services.
+- Customers do not manage their policies or lifecycle directly.
+
+### AWS-managed keys
+
+- Created and managed by AWS services in the customer's account.
+- Usually identified by aliases such as `aws/s3` or `aws/ebs`.
+- Limited customer control over key policies and lifecycle.
+
+### Customer-managed keys
+
+- Created or imported by customers.
+- Customer controls key policies and permissions.
+- Supports configurable rotation settings and lifecycle management.
+- Can be used across supported AWS services.
+
+## 11.7 KMS practical: Create a customer-managed key
+
+1. Open AWS Console.
+2. Search Key Management Service.
+3. Open Customer managed keys.
+4. Select Create key.
+5. Select Symmetric.
+6. Select Encrypt and decrypt.
+7. Enter an alias:
+
+```text
+alias/devops-learning-key
+```
+
+8. Configure key administrators.
+9. Configure key users.
+10. Review and create the key.
+
+## 11.8 KMS practical: Encrypt an S3 bucket
+
+1. Open S3.
+2. Create or open a bucket.
+3. Open Properties.
+4. Find Default encryption.
+5. Select Server-side encryption with AWS KMS keys (SSE-KMS).
+6. Select your customer-managed key.
+7. Save the configuration.
+8. Upload an object.
+9. Review the object's encryption details.
+
+## 11.9 KMS vs S3 encryption
+
+| Feature | AWS KMS | S3 SSE-KMS |
+|---|---|---|
+| Purpose | Key management | Encrypt S3 objects using KMS |
+| Key control | Manages keys and policies | Uses KMS key for encryption |
+| Access control | IAM and key policies | S3 permissions and KMS permissions |
+| Integration | Multiple AWS services | S3 |
+
+## 11.10 KMS real-world use cases
+
+- Encrypting EBS volumes.
+- Encrypting S3 data.
+- Encrypting RDS databases.
+- Protecting application secrets.
+- Centralized key access management.
+- Meeting encryption and compliance requirements.
+
+**Important:** Disabling or deleting a KMS key can make encrypted data inaccessible. Key lifecycle operations must be carefully controlled.
+
+---
+
+# 12. How These AWS Services Work Together in Production
+
+Consider an enterprise application deployed on AWS.
+
+```text
+                    USERS
+                      |
+                      v
+                 Route 53 DNS
+                      |
+                      v
+              Application Load Balancer
+                      |
+                 HTTPS : 443
+                      |
+                      v
+                AWS ACM Certificate
+                      |
+                      v
+                 Security Group
+                      |
+                      v
+                 Network ACL
+                      |
+                      v
+                 EC2 Instances
+                      |
+              +-------+-------+
+              |               |
+              v               v
+          S3 Storage         RDS
+              |               |
+              v               v
+          AWS KMS         AWS KMS
+              |
+              v
+        Encrypted Data
+
+
+INFRASTRUCTURE AUTOMATION:
+CloudFormation -> Creates AWS infrastructure
+
+SECURITY AUDITING:
+CloudTrail -> Records AWS API activity
+
+BEST-PRACTICE REVIEW:
+Trusted Advisor -> Provides recommendations
+
+CERTIFICATE LIFECYCLE:
+ACM -> Manages eligible AWS certificates
+Venafi -> Enterprise certificate lifecycle automation
+```
+
+## Service responsibilities at a glance
+
+| Service | Primary responsibility |
+|---|---|
+| ACM | SSL/TLS certificate management |
+| Venafi | Enterprise certificate lifecycle automation |
+| NACL | Subnet-level network traffic filtering |
+| CloudFormation | Infrastructure as Code |
+| CloudTrail | AWS API activity auditing |
+| Trusted Advisor | AWS best-practice recommendations |
+| KMS | Cryptographic key management |
+
+---
+
+# 13. Junior DevOps Engineer Interview Questions
+
+### ACM
+
+1. What is AWS Certificate Manager?
+2. What is the difference between HTTP and HTTPS?
+3. What is an SSL/TLS certificate?
+4. What is a Certificate Authority?
+5. What is a wildcard certificate?
+6. Does `*.example.com` protect `example.com`?
+7. What is a SAN certificate?
+8. What is DNS validation?
+9. How does ACM automatically renew certificates?
+10. Can ACM automatically renew an imported certificate?
+11. Why does CloudFront require ACM certificates in us-east-1?
+12. What happens if DNS validation records are removed?
+
+### Venafi
+
+1. What is certificate lifecycle management?
+2. Why do enterprises use Venafi?
+3. What is the difference between ACM and Venafi?
+4. What is certificate discovery?
+5. What happens if a TLS certificate expires?
+6. Why must certificate deployment also be automated?
+
+### NACL
+
+1. What is a Network ACL?
+2. What is the difference between NACL and Security Group?
+3. Why is NACL stateless?
+4. Can NACL allow and deny traffic?
+5. How are NACL rules evaluated?
+6. What is an ephemeral port?
+7. How do you block a malicious IP address?
+8. Can one NACL be associated with multiple subnets?
+
+### CloudFormation
+
+1. What is Infrastructure as Code?
+2. What is AWS CloudFormation?
+3. What is a CloudFormation stack?
+4. What is a template?
+5. What is the difference between Parameters and Outputs?
+6. What is a Change Set?
+7. How do you delete a stack?
+8. What is the difference between Terraform and CloudFormation?
+
+### CloudTrail
+
+1. What is AWS CloudTrail?
+2. What are management events?
+3. What are data events?
+4. How do you identify who terminated an EC2 instance?
+5. What is the difference between CloudTrail and CloudWatch?
+6. How can CloudTrail help during a security incident?
+
+### Trusted Advisor
+
+1. What is AWS Trusted Advisor?
+2. What are its main categories?
+3. How does it help reduce AWS costs?
+4. Is Trusted Advisor a monitoring service?
+5. How does it help with security best practices?
+
+### KMS
+
+1. What is AWS KMS?
+2. What is encryption?
+3. What is the difference between symmetric and asymmetric encryption?
+4. What is envelope encryption?
+5. What is a customer-managed key?
+6. What is a key policy?
+7. How does SSE-KMS work with S3?
+8. What happens if a KMS key is disabled?
+9. What is the difference between AWS-managed and customer-managed keys?
+
+---
+
+# 14. Hands-On Practice Checklist
+
+## ACM
+
+- [ ] Request a public certificate.
+- [ ] Create a single-domain certificate.
+- [ ] Create a wildcard certificate.
+- [ ] Include apex and wildcard names in one certificate.
+- [ ] Perform DNS validation.
+- [ ] Deploy certificate to an ALB HTTPS listener.
+- [ ] Verify HTTPS in a browser.
+- [ ] Inspect certificate renewal status.
+
+## Venafi
+
+- [ ] Understand certificate lifecycle management.
+- [ ] Study certificate discovery.
+- [ ] Understand automated renewal.
+- [ ] Understand CA integration.
+- [ ] Understand automated certificate deployment.
+- [ ] Study expiry monitoring and notifications.
+
+## NACL
+
+- [ ] Create a custom NACL.
+- [ ] Associate it with a subnet.
+- [ ] Configure inbound ALLOW rules.
+- [ ] Configure outbound ALLOW rules.
+- [ ] Add a DENY rule for a test IP.
+- [ ] Test stateless return traffic.
+- [ ] Compare NACL with Security Groups.
+
+## CloudFormation
+
+- [ ] Create a basic YAML template.
+- [ ] Validate a template.
+- [ ] Deploy an EC2 instance.
+- [ ] Create a stack using AWS CLI.
+- [ ] Describe stack resources.
+- [ ] Update a stack.
+- [ ] Delete a stack.
+
+## CloudTrail
+
+- [ ] Open Event History.
+- [ ] Find an EC2 RunInstances event.
+- [ ] Find a TerminateInstances event.
+- [ ] Identify the IAM identity behind an event.
+- [ ] Create a trail.
+- [ ] Configure S3 delivery.
+- [ ] Explore CloudWatch Logs integration.
+
+## Trusted Advisor
+
+- [ ] Open Trusted Advisor.
+- [ ] Review security recommendations.
+- [ ] Review cost optimization.
+- [ ] Review fault tolerance.
+- [ ] Review service quotas.
+- [ ] Document improvement recommendations.
+
+## KMS
+
+- [ ] Create a customer-managed key.
+- [ ] Configure a key policy.
+- [ ] Encrypt an S3 bucket using SSE-KMS.
+- [ ] Upload an encrypted object.
+- [ ] Verify encryption settings.
+- [ ] Test permissions with an authorized IAM identity.
+- [ ] Understand key rotation and deletion safeguards.
+
+---
+
+# 15. Production Engineer Takeaways
+
+1. Always use HTTPS for externally accessible applications.
+2. Prefer DNS validation for ACM public certificates.
+3. Understand the difference between wildcard and SAN certificates.
+4. Never assume wildcard certificates cover the root domain.
+5. Monitor certificate expiration and renewal status.
+6. Automate certificate deployment, not just issuance.
+7. Use NACLs for subnet-level traffic filtering and Security Groups for resource-level controls.
+8. Remember that NACL is stateless and requires return traffic rules.
+9. Use CloudFormation or Terraform to provision repeatable infrastructure.
+10. Use CloudTrail for auditing and incident investigation.
+11. Use Trusted Advisor to identify AWS best-practice improvements.
+12. Use KMS to manage cryptographic keys and protect sensitive data.
+13. Apply least-privilege IAM and KMS key policies.
+14. Test security and infrastructure changes in non-production environments first.
+
+---
+
+# 16. Official Documentation
+
+- AWS Certificate Manager: https://docs.aws.amazon.com/acm/
+- ACM DNS Validation: https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html
+- ACM Managed Renewal: https://docs.aws.amazon.com/acm/latest/userguide/managed-renewal.html
+- Amazon VPC NACL: https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html
+- AWS CloudFormation: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html
+- AWS CloudTrail: https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-user-guide.html
+- AWS Trusted Advisor: https://docs.aws.amazon.com/awssupport/latest/user/trusted-advisor.html
+- AWS KMS: https://docs.aws.amazon.com/kms/latest/developerguide/overview.html
+- Venafi: https://www.venafi.com/
+
+**End of Notes**
